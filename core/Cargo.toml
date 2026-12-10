@@ -1,0 +1,17 @@
+[package]
+name = "peerless-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+num-bigint = "0.4"
+percent-encoding = "2"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+url = "2"

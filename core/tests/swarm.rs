@@ -1,0 +1,217 @@
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use peerless_core::bencode::{self, Value};
+use peerless_core::magnet::Magnet;
+use peerless_core::metainfo::{self, Metainfo};
+use peerless_core::mse::Encryption;
+use peerless_core::session::{Session, Settings, Source};
+use peerless_core::torrent::Status;
+use peerless_core::tracker::to_compact;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("peerless-it-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    dir
+}
+
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    let mut out = Vec::with_capacity(len);
+    while out.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+
+    out.truncate(len);
+
+    out
+}
+
+async fn session(dir: &Path, up_limit: u64) -> Arc<Session> {
+    session_with(dir, Settings { up_limit, ..Settings::default() }).await
+}
+
+async fn session_with(dir: &Path, base: Settings) -> Arc<Session> {
+    let s = Settings { download_dir: dir.join("dl"), port: 0, dht: false, port_forward: false, ..base };
+    std::fs::create_dir_all(dir.join("state")).unwrap();
+    std::fs::write(dir.join("state/settings.json"), serde_json::to_vec(&s).unwrap()).unwrap();
+
+    Session::start(dir.join("state")).await.unwrap()
+}
+
+fn query_bytes(q: &str, key: &str) -> Option<Vec<u8>> {
+    let part = q.split('&').find_map(|kv| kv.strip_prefix(&format!("{key}=")))?;
+
+    Some(percent_encoding::percent_decode_str(part).collect())
+}
+
+async fn tracker() -> (String, Arc<Mutex<Vec<SocketAddr>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    let peers: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+    let known = peers.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let q = req.split_whitespace().nth(1).and_then(|p| p.split_once('?')).map(|(_, q)| q.to_string()).unwrap_or_default();
+            let port: u16 = String::from_utf8(query_bytes(&q, "port").unwrap_or_default()).unwrap_or_default().parse().unwrap_or(0);
+            let me: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+            let compact: Vec<u8> = {
+                let mut list = known.lock().unwrap();
+                if !list.contains(&me) {
+                    list.push(me);
+                }
+
+                list.iter().filter(|a| **a != me).flat_map(to_compact).collect()
+            };
+            let body = bencode::dict(vec![("interval", Value::Int(60)), ("peers", Value::Bytes(compact))]).encode();
+            let head = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            let _ = sock.write_all(&[head.as_bytes(), &body].concat()).await;
+        }
+    });
+
+    (url, peers)
+}
+
+async fn wait_for(s: &Session, id: u64, what: &str, done: impl Fn(&peerless_core::view::View) -> bool) {
+    let start = Instant::now();
+    loop {
+        let v = s.views().into_iter().find(|v| v.id == id).unwrap();
+        if done(&v) {
+            return;
+        }
+
+        assert!(start.elapsed() < Duration::from_secs(90), "timed out waiting for {what}: {:?} {:.1}% peers={} err={:?}", v.status, v.progress * 100.0, v.peers, v.error);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn same_tree(a: &Path, b: &Path) {
+    for entry in std::fs::read_dir(a).unwrap() {
+        let p = entry.unwrap().path();
+        let other = b.join(p.file_name().unwrap());
+        if p.is_dir() {
+            same_tree(&p, &other);
+            continue;
+        }
+
+        assert!(std::fs::read(&p).unwrap() == std::fs::read(&other).unwrap(), "{} differs", other.display());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeder_leecher_and_magnet() {
+    let root = scratch("swarm");
+    let src = root.join("seed/dl/album");
+    std::fs::create_dir_all(src.join("extras")).unwrap();
+    std::fs::write(src.join("track one.flac"), noise(3_000_123, 1)).unwrap();
+    std::fs::write(src.join("extras/cover.png"), noise(70_001, 2)).unwrap();
+    std::fs::write(src.join("extras/empty.txt"), b"").unwrap();
+    std::fs::write(src.join("notes.txt"), noise(999, 3)).unwrap();
+
+    let (url, _) = tracker().await;
+    let meta = metainfo::create(&src, 64 * 1024, vec![url.clone()]).unwrap();
+    let bytes = meta.to_bytes();
+    assert_eq!(Metainfo::parse(&bytes).unwrap().info_hash, meta.info_hash);
+
+    let seed = session(&root.join("seed"), 0).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&leech, lid, "leecher download", |v| v.status == Status::Seeding).await;
+    same_tree(&src, &root.join("leech/dl/album"));
+    assert!(leech.add(Source::File(bytes.clone()), None, false).is_err());
+
+    let peer = format!("127.0.0.1:{}", seed.port());
+    let magnet = Magnet { info_hash: meta.info_hash, name: None, trackers: vec![], peers: vec![peer] };
+    let mag = session(&root.join("magnet"), 0).await;
+    let mid = mag.add(Source::Magnet(magnet.to_uri() + &format!("&x.pe=127.0.0.1:{}", seed.port())), None, false).unwrap();
+    wait_for(&mag, mid, "magnet download", |v| v.status == Status::Seeding).await;
+    same_tree(&src, &root.join("magnet/dl/album"));
+    assert_eq!(mag.views()[0].name, "album");
+
+    let d = mag.detail(mid).unwrap();
+    assert_eq!(d.files.len(), 4);
+    assert!(d.files.iter().all(|f| f.done == f.size));
+
+    for s in [&seed, &leech, &mag] {
+        s.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resumes_after_restart() {
+    let root = scratch("resume");
+    let src = root.join("seed/dl/big.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(6_000_000, 9)).unwrap();
+    let (url, _) = tracker().await;
+    let bytes = metainfo::create(&src, 256 * 1024, vec![url]).unwrap().to_bytes();
+
+    let seed = session(&root.join("seed"), 1500).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&leech, lid, "partial download", |v| v.progress > 0.3).await;
+    leech.shutdown().await;
+    let before = leech.views()[0].done;
+    drop(leech);
+
+    let again = session(&root.join("leech"), 0).await;
+    let v = again.views()[0].clone();
+    assert!(v.done >= before, "lost progress over restart: {} < {before}", v.done);
+    seed.set_settings(Settings { up_limit: 0, ..seed.settings() });
+    wait_for(&again, v.id, "resumed download", |v| v.status == Status::Seeding).await;
+    assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(root.join("leech/dl/big.bin")).unwrap());
+    seed.shutdown().await;
+    again.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn encryption_policies() {
+    let root = scratch("crypto");
+    let src = root.join("seed/dl/data.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(4_000_000, 5)).unwrap();
+    let (url, _) = tracker().await;
+    let bytes = metainfo::create(&src, 256 * 1024, vec![url]).unwrap().to_bytes();
+
+    let seed = session_with(&root.join("seed"), Settings { encryption: Encryption::Require, up_limit: 1000, ..Settings::default() }).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let plain = session_with(&root.join("plain"), Settings { encryption: Encryption::Off, ..Settings::default() }).await;
+    let pid = plain.add(Source::File(bytes.clone()), None, false).unwrap();
+    plain.add_peer(pid, format!("127.0.0.1:{}", seed.port()).parse().unwrap());
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let v = plain.views()[0].clone();
+    assert!(v.done == 0 && v.peers == 0, "a plain-only client got through to a seeder that requires encryption");
+    plain.shutdown().await;
+
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&leech, lid, "first pieces", |v| v.progress > 0.1).await;
+    let peers = leech.detail(lid).unwrap().peers;
+    assert!(!peers.is_empty() && peers.iter().all(|p| p.encrypted), "seeder link should be encrypted");
+    wait_for(&leech, lid, "encrypted download", |v| v.status == Status::Seeding).await;
+    assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(root.join("leech/dl/data.bin")).unwrap());
+    for s in [&seed, &leech] {
+        s.shutdown().await;
+    }
+}

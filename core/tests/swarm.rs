@@ -215,3 +215,23 @@ async fn encryption_policies() {
         s.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recheck_keeps_paused() {
+    let root = scratch("recheck");
+    let src = root.join("s/dl/data.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(2_000_000, 7)).unwrap();
+    let bytes = metainfo::create(&src, 256 * 1024, vec![]).unwrap().to_bytes();
+
+    let s = session(&root.join("s"), 0).await;
+    let id = s.add(Source::File(bytes), None, true).unwrap();
+    s.recheck(id);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let v = s.views()[0].clone();
+    assert_eq!(v.status, Status::Paused, "recheck of a paused torrent left it {:?}", v.status);
+    assert_eq!(v.progress, 1.0);
+    s.resume(id);
+    wait_for(&s, id, "seeding after resume", |v| v.status == Status::Seeding).await;
+    s.shutdown().await;
+}

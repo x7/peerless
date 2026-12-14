@@ -394,6 +394,10 @@ impl Torrent {
         if st.status == Status::Seeding && st.completed.is_none() {
             st.completed = Some(now_secs());
         }
+
+        if !st.running {
+            st.status = Status::Paused;
+        }
     }
 
     pub fn set_wanted(&self, file: usize, on: bool) {

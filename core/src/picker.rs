@@ -282,12 +282,12 @@ impl Picker {
 
     pub fn received(&mut self, b: &Block) -> Received {
         let slot = (b.begin / BLOCK) as usize;
+        let exact = self.partial.get(&b.index).is_some_and(|p| slot < p.slots.len()) && self.block(b.index, slot) == *b;
         let p = match self.partial.get_mut(&b.index) {
-            Some(p) => p,
-            None => return Received::Ignored,
+            Some(p) if exact => p,
+            _ => return Received::Ignored,
         };
-        let fits = slot < p.slots.len() && b.begin.is_multiple_of(BLOCK);
-        if !fits || p.slots[slot] == Slot::Got {
+        if p.slots[slot] == Slot::Got {
             return Received::Ignored;
         }
 
@@ -385,6 +385,17 @@ mod tests {
         p.verified(0, true);
         assert!(p.finished());
         assert_eq!(p.left(), 0);
+    }
+
+    #[test]
+    fn ignores_blocks_of_the_wrong_size() {
+        let mut p = picker(2);
+        let blocks = p.pick(&Bitfield::full(2), 10);
+        let long = Block { length: BLOCK * 2, ..blocks[1] };
+        let short = Block { length: 10, ..blocks[0] };
+        assert_eq!(p.received(&long), Received::Ignored);
+        assert_eq!(p.received(&short), Received::Ignored);
+        assert_eq!(p.received(&blocks[0]), Received::More);
     }
 
     #[test]

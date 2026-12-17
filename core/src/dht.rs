@@ -226,6 +226,7 @@ impl Dht {
         loop {
             let (n, from) = match self.sock.recv_from(&mut buf).await {
                 Ok(r) => r,
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
                 Err(_) => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;

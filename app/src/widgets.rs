@@ -350,11 +350,11 @@ pub fn eta(secs: u64) -> String {
 }
 
 pub fn home_path(p: &std::path::Path) -> String {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = dirs::home_dir();
     let rest = home.as_deref().and_then(|h| p.strip_prefix(h).ok());
     match rest {
         Some(r) if r.as_os_str().is_empty() => "~".into(),
-        Some(r) => format!("~/{}", r.display()),
+        Some(r) => format!("~{}{}", std::path::MAIN_SEPARATOR, r.display()),
         None => p.display().to_string(),
     }
 }
@@ -394,8 +394,8 @@ mod tests {
 
     #[test]
     fn shortens_home() {
-        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
-        assert_eq!(home_path(&home.join("Downloads/iso")), "~/Downloads/iso");
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(home_path(&home.join("Downloads")), format!("~{}Downloads", std::path::MAIN_SEPARATOR));
         assert_eq!(home_path(&home), "~");
         assert_eq!(home_path(std::path::Path::new("/srv/data")), "/srv/data");
     }

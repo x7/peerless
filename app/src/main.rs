@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod detail;
 mod dialogs;
@@ -33,6 +35,20 @@ fn window_icon() -> egui::IconData {
     egui::IconData { rgba, width: ICON as u32, height: ICON as u32 }
 }
 
+#[cfg(unix)]
+async fn asked_to_quit() {
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+#[cfg(windows)]
+async fn asked_to_quit() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 fn main() -> eframe::Result {
     let dir = std::env::var_os("PEERLESS_HOME").map(PathBuf::from).unwrap_or_else(default_dir);
     let items: Vec<String> = std::env::args().skip(1).map(|a| ipc::normalize(&a)).collect();
@@ -52,12 +68,7 @@ fn main() -> eframe::Result {
     let quit = session.clone();
     let quit_dir = dir.clone();
     rt.spawn(async move {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
-        tokio::select! {
-            _ = term.recv() => {}
-            _ = tokio::signal::ctrl_c() => {}
-        }
-
+        asked_to_quit().await;
         quit.shutdown().await;
         ipc::cleanup(&quit_dir);
         std::process::exit(0);

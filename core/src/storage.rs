@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -19,6 +18,42 @@ struct Span {
     file: usize,
     at: u64,
     len: usize,
+}
+
+#[cfg(unix)]
+fn write_at(f: &File, data: &[u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(f, data, at)
+}
+
+#[cfg(unix)]
+fn read_at(f: &File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(f, buf, at)
+}
+
+#[cfg(windows)]
+fn write_at(f: &File, data: &[u8], at: u64) -> std::io::Result<()> {
+    let mut done = 0;
+    while done < data.len() {
+        done += match std::os::windows::fs::FileExt::seek_write(f, &data[done..], at + done as u64)? {
+            0 => return Err(std::io::ErrorKind::WriteZero.into()),
+            n => n,
+        };
+    }
+
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_at(f: &File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    let mut done = 0;
+    while done < buf.len() {
+        done += match std::os::windows::fs::FileExt::seek_read(f, &mut buf[done..], at + done as u64)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            n => n,
+        };
+    }
+
+    Ok(())
 }
 
 impl Storage {
@@ -79,7 +114,7 @@ impl Storage {
 
         let mut done = 0;
         for s in self.spans(offset, data.len()) {
-            self.with_file(s.file, true, |f| f.write_all_at(&data[done..done + s.len], s.at))?;
+            self.with_file(s.file, true, |f| write_at(f, &data[done..done + s.len], s.at))?;
             done += s.len;
         }
 
@@ -95,7 +130,7 @@ impl Storage {
         let mut out = vec![0u8; len];
         let mut done = 0;
         for s in self.spans(offset, len) {
-            self.with_file(s.file, false, |f| f.read_exact_at(&mut out[done..done + s.len], s.at))?;
+            self.with_file(s.file, false, |f| read_at(f, &mut out[done..done + s.len], s.at))?;
             done += s.len;
         }
 

@@ -2,6 +2,7 @@ pub mod bencode;
 pub mod magnet;
 pub mod metainfo;
 pub mod mse;
+mod gateway;
 pub mod portmap;
 pub mod picker;
 pub mod storage;

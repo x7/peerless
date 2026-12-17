@@ -359,7 +359,7 @@ impl App {
             true => inner,
             false => v.save.clone(),
         };
-        if std::process::Command::new("xdg-open").arg(&target).spawn().is_err() {
+        if open::that_detached(&target).is_err() {
             self.say(ctx, format!("Couldn\u{2019}t open {}", target.display()), true);
         }
     }
@@ -666,6 +666,20 @@ fn divider(ui: &mut Ui, th: &Theme) {
     ui.painter().line_segment([rect.center_top(), rect.center_bottom()], Stroke::new(1.0, th.line));
 }
 
+#[cfg(windows)]
+fn notify(name: &str) {
+    use tauri_winrt_notification::Toast;
+
+    let _ = Toast::new(Toast::POWERSHELL_APP_ID).title("Download finished").text1(name).show();
+}
+
+#[cfg(target_os = "macos")]
+fn notify(name: &str) {
+    let script = "on run argv\ndisplay notification (item 1 of argv) with title \"Download finished\"\nend run";
+    let _ = std::process::Command::new("osascript").args(["-e", script, name]).stdout(std::process::Stdio::null()).spawn();
+}
+
+#[cfg(target_os = "linux")]
 fn notify(name: &str) {
     let _ = std::process::Command::new("notify-send").args(["--app-name=Peerless", "Download finished", name]).stderr(std::process::Stdio::null()).spawn();
 }

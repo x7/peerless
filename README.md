@@ -1,6 +1,6 @@
 # Peerless
 
-A fast, native BitTorrent client for Linux, written in Rust. The whole protocol is implemented here, with no libtorrent underneath, and the interface is a native egui window, not Electron or a web UI.
+A fast, native BitTorrent client for Linux, Windows and macOS, written in Rust. The whole protocol is implemented here, with no libtorrent underneath, and the interface is a native egui window, not Electron or a web UI.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -39,6 +39,14 @@ A fast, native BitTorrent client for Linux, written in Rust. The whole protocol 
 
 ## Install
 
+Download the [latest build](https://github.com/x7/peerless/releases/latest).
+
+- **Windows:** unpack `peerless-windows.zip` and run `peerless.exe`.
+- **macOS:** unpack `peerless-macos.zip` and move `Peerless.app` to Applications. It runs on Apple silicon and Intel. The app isn't notarized, so macOS will ask you to allow it in Privacy & Security the first time.
+- **Linux (x86-64):** unpack `peerless-linux.tar.gz` and run `peerless`, or `install.sh` to add it to your app menu.
+
+### From source
+
 Peerless builds with the Rust toolchain pinned in `rust-toolchain.toml` (rustup picks it up on its own).
 
 ```sh
@@ -48,7 +56,7 @@ cargo build --release
 ./target/release/peerless
 ```
 
-To open `.torrent` files and magnet links from your browser or file manager, copy `app/assets/peerless.desktop` to `~/.local/share/applications/` and put the binary somewhere on your `PATH`.
+On Linux, `install.sh` also lets your browser and file manager open `.torrent` files and magnet links with Peerless. On Windows and macOS, drop the file on the window or paste the magnet link.
 
 ## Using it
 
@@ -60,7 +68,7 @@ To open `.torrent` files and magnet links from your browser or file manager, cop
 | Delete | Remove the selected torrent (asks first, and can delete the files too) |
 | Up / Down | Move the selection |
 
-Settings, state and the `.torrent` files Peerless keeps live in `~/.local/share/peerless`. Set `PEERLESS_HOME` to use another folder, for example to run a second, separate copy.
+Settings, state and the `.torrent` files Peerless keeps live in `~/.local/share/peerless` on Linux, `%LocalAppData%\peerless` on Windows and `~/Library/Application Support/peerless` on macOS. Set `PEERLESS_HOME` to use another folder, for example to run a second, separate copy.
 
 The status bar shows whether your port is open. If it says "not forwarded", hover it to see why: usually the router has UPnP and NAT-PMP turned off, or a VPN or firewall sits in between. Downloads still work either way, but fewer peers can connect to you, so you upload less.
 

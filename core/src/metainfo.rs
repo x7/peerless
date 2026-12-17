@@ -64,7 +64,22 @@ fn clean_part(part: &[u8]) -> Result<String> {
         bail!("unsafe path component {s:?}");
     }
 
-    Ok(s)
+    match cfg!(windows) {
+        true => Ok(windows_name(&s)),
+        false => Ok(s),
+    }
+}
+
+fn windows_name(s: &str) -> String {
+    let swapped: String = s.chars().map(|c| if c.is_control() || "\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let name = swapped.trim_end_matches(['.', ' ']);
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && "123456789\u{b9}\u{b2}\u{b3}".contains(n)));
+    if name.is_empty() || numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
+        return format!("_{name}");
+    }
+
+    name.to_string()
 }
 
 fn file_path(parts: &[Value]) -> Result<PathBuf> {
@@ -327,6 +342,18 @@ mod tests {
         assert_eq!(again.info.files[1].offset, 70_000);
         assert_eq!(again.info.piece_size(2), 70_005 - 65_536);
         assert_eq!(again.trackers, vec!["http://t.example/announce".to_string()]);
+    }
+
+    #[test]
+    fn makes_names_windows_can_store() {
+        assert_eq!(windows_name("..\\..\\evil.exe"), ".._.._evil.exe");
+        assert_eq!(windows_name("C:\\evil.exe"), "C__evil.exe");
+        assert_eq!(windows_name("Show: Part 1?.mkv"), "Show_ Part 1_.mkv");
+        assert_eq!(windows_name("notes. "), "notes");
+        assert_eq!(windows_name("nul.txt"), "_nul.txt");
+        assert_eq!(windows_name("COM1"), "_COM1");
+        assert_eq!(windows_name(".. ."), "_");
+        assert_eq!(windows_name("Console.log"), "Console.log");
     }
 
     #[test]

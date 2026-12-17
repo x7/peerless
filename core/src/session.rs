@@ -36,7 +36,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
 
         Settings { download_dir: home.join("Downloads"), port: 51820, max_peers: 60, down_limit: 0, up_limit: 0, dht: true, encryption: Encryption::Prefer, port_forward: true, theme: "light".into() }
     }
@@ -104,10 +104,7 @@ fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<()> {
 }
 
 pub fn default_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"));
-
-    base.or(home).unwrap_or_else(|| PathBuf::from(".")).join("peerless")
+    dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("peerless")
 }
 
 async fn bind(port: u16) -> Result<TcpListener> {

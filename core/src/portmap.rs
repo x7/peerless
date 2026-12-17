@@ -7,6 +7,8 @@ use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+use crate::gateway;
+
 const PMP_PORT: u16 = 5351;
 const LEASE: u32 = 3600;
 const UDP: u8 = 1;
@@ -57,7 +59,7 @@ pub struct PortMap {
 
 impl PortMap {
     pub fn new(port: u16, http: reqwest::Client) -> PortMap {
-        let gateway = default_gateway().map(|ip| SocketAddr::new(IpAddr::V4(ip), PMP_PORT));
+        let gateway = gateway::find().map(|ip| SocketAddr::new(IpAddr::V4(ip), PMP_PORT));
 
         PortMap::with_targets(port, http, gateway, SocketAddr::from(([239, 255, 255, 250], 1900)))
     }
@@ -146,15 +148,6 @@ impl PortMap {
 
 fn blocked(e: &anyhow::Error) -> bool {
     e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
-}
-
-fn default_gateway() -> Option<Ipv4Addr> {
-    let text = std::fs::read_to_string("/proc/net/route").ok()?;
-    text.lines().skip(1).find_map(|line| {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let gw = u32::from_str_radix(f.get(2)?, 16).ok()?;
-        (f.get(1) == Some(&"00000000") && gw != 0).then(|| Ipv4Addr::from(gw.to_le_bytes()))
-    })
 }
 
 async fn pmp_request(gw: SocketAddr, req: &[u8]) -> Result<Vec<u8>> {

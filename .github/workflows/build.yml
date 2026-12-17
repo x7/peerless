@@ -1,0 +1,93 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-22.04 }
+          - { name: windows, os: windows-latest }
+          - { name: macos, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          ${{ runner.os == 'macOS' && 'rustup target add aarch64-apple-darwin x86_64-apple-darwin' || 'true' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release --workspace --locked ${{ runner.os == 'macOS' && '--target aarch64-apple-darwin' || '' }}
+
+      - name: Build for Linux
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release --workspace --locked
+          mkdir -p dist/peerless
+          cp target/release/peerless packaging/linux/install.sh app/assets/peerless.desktop dist/peerless/
+          cp packaging/icon.png dist/peerless/peerless.png
+          tar -C dist -czf dist/peerless-linux.tar.gz peerless
+          rm -r dist/peerless
+
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --workspace --locked
+          mkdir -p dist/peerless
+          cp target/release/peerless.exe dist/peerless/
+          (cd dist && 7z a peerless-windows.zip peerless)
+          rm -r dist/peerless
+
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          cargo build --release --workspace --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          mkdir out
+          for bin in peerless; do
+            lipo -create target/*-apple-darwin/release/$bin -output out/$bin
+          done
+          packaging/macos/bundle.sh out/*
+          ditto -c -k --keepParent dist/Peerless.app dist/peerless-macos.zip
+          rm -r dist/Peerless.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peerless-${{ matrix.name }}
+          path: dist/*
+
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          gh release delete latest --cleanup-tag --yes || true
+          gh release create latest dist/* --target "$GITHUB_SHA" --title "Latest build" --notes "Built from $GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

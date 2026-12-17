@@ -4,6 +4,7 @@ Name=Peerless
 GenericName=BitTorrent Client
 Comment=Download and share files over BitTorrent
 Exec=peerless %U
+Icon=peerless
 Terminal=false
 Categories=Network;FileTransfer;P2P;
 MimeType=application/x-bittorrent;x-scheme-handler/magnet;

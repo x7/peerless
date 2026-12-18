@@ -412,8 +412,15 @@ impl Torrent {
             p.wanted = mask;
         }
 
-        if st.running && st.picker.is_some() {
-            st.status = settle_status(&st);
+        if !st.running || st.picker.is_none() {
+            return;
+        }
+
+        let was = st.status;
+        st.status = settle_status(&st);
+        if was == Status::Seeding && st.status == Status::Downloading {
+            let now = Instant::now();
+            st.known.values_mut().filter(|k| k.fails == 0).for_each(|k| k.next = now);
         }
     }
 

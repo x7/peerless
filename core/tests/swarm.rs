@@ -235,3 +235,34 @@ async fn recheck_keeps_paused() {
     wait_for(&s, id, "seeding after resume", |v| v.status == Status::Seeding).await;
     s.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reselecting_a_file_after_done_reconnects() {
+    let root = scratch("reselect");
+    let src = root.join("seed/dl/pack");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.bin"), noise(1_000_000, 11)).unwrap();
+    std::fs::write(src.join("b.bin"), noise(1_000_000, 12)).unwrap();
+    let (url, _) = tracker().await;
+    let bytes = metainfo::create(&src, 64 * 1024, vec![url]).unwrap().to_bytes();
+
+    let seed = session(&root.join("seed"), 0).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes.clone()), None, true).unwrap();
+    leech.set_wanted(lid, 1, false);
+    leech.resume(lid);
+    wait_for(&leech, lid, "first file", |v| v.status == Status::Seeding).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    leech.set_wanted(lid, 1, true);
+    let start = Instant::now();
+    wait_for(&leech, lid, "second file", |v| v.status == Status::Seeding && v.done == v.size).await;
+    assert!(start.elapsed() < Duration::from_secs(30), "took {:?} to pick the seeder back up", start.elapsed());
+    same_tree(&src, &root.join("leech/dl/pack"));
+    for s in [&seed, &leech] {
+        s.shutdown().await;
+    }
+}

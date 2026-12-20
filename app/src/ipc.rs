@@ -1,5 +1,5 @@
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 
@@ -93,9 +93,12 @@ pub fn normalize(arg: &str) -> String {
         return arg.to_string();
     }
 
-    let path = arg.strip_prefix("file://").unwrap_or(arg);
+    let path = match arg.starts_with("file:") {
+        true => url::Url::parse(arg).ok().and_then(|u| u.to_file_path().ok()).unwrap_or_else(|| PathBuf::from(arg)),
+        false => PathBuf::from(arg),
+    };
 
-    std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string())
+    std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned()
 }
 
 pub fn forward(dir: &Path, items: &[String]) -> bool {
@@ -154,6 +157,21 @@ mod tests {
         assert_eq!(rx.recv_timeout(wait).unwrap(), items[1]);
         cleanup(&dir);
         assert!(!forward(&dir, &items));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opens_file_links_from_the_file_manager() {
+        let dir = std::env::temp_dir().join(format!("peerless-uri-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Big Buck Bunny é.torrent");
+        std::fs::write(&file, b"d4:infode").unwrap();
+        let real = std::fs::canonicalize(&file).unwrap().to_string_lossy().into_owned();
+        let uri = url::Url::from_file_path(&file).unwrap().to_string();
+        assert!(uri.contains("%20"));
+        assert_eq!(normalize(&uri), real);
+        assert_eq!(normalize(file.to_str().unwrap()), real);
+        assert_eq!(normalize("magnet:?xt=urn:btih:abc"), "magnet:?xt=urn:btih:abc");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

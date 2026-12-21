@@ -697,6 +697,13 @@ impl Torrent {
 
     async fn tracker_loop(self: Arc<Self>, idx: usize, token: CancellationToken) {
         let url = self.lock().trackers[idx].url.clone();
+        while self.lock().status == Status::Checking {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                _ = token.cancelled() => return,
+            }
+        }
+
         let mut event = Event::Started;
         let mut fails = 0u32;
         let mut done_sent = self.lock().status == Status::Seeding;

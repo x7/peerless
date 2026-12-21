@@ -266,3 +266,44 @@ async fn reselecting_a_file_after_done_reconnects() {
         s.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn complete_torrent_tells_tracker_nothing_is_left() {
+    let root = scratch("announce-left");
+    let src = root.join("seed/dl/done.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(8_000_000, 21)).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/announce", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let q = req.split_whitespace().nth(1).and_then(|p| p.split_once('?')).map(|(_, q)| q.to_string()).unwrap_or_default();
+            let text = |k: &str| String::from_utf8(query_bytes(&q, k).unwrap_or_default()).unwrap_or_default();
+            log.lock().unwrap().push((text("event"), text("left")));
+            let body = bencode::dict(vec![("interval", Value::Int(60)), ("peers", Value::Bytes(vec![]))]).encode();
+            let head = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            let _ = sock.write_all(&[head.as_bytes(), &body].concat()).await;
+        }
+    });
+
+    let bytes = metainfo::create(&src, 16 * 1024, vec![url]).unwrap().to_bytes();
+    let s = session(&root.join("seed"), 0).await;
+    let id = s.add(Source::File(bytes), None, false).unwrap();
+    wait_for(&s, id, "seeder check", |v| v.status == Status::Seeding).await;
+    let start = Instant::now();
+    while seen.lock().unwrap().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no announce reached the tracker");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let first = seen.lock().unwrap()[0].clone();
+    assert_eq!(first, ("started".to_string(), "0".to_string()), "first announce of a complete torrent");
+    s.shutdown().await;
+}

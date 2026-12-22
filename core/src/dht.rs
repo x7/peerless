@@ -325,7 +325,9 @@ impl Dht {
         let list = store.entry(hash).or_default();
         list.retain(|s| s.addr != addr && s.at.elapsed() < Duration::from_secs(1800));
         list.push(Stored { addr, at: Instant::now() });
-        list.truncate(100);
+        if list.len() > 100 {
+            list.drain(..list.len() - 100);
+        }
     }
 
     async fn answer(&self, v: &Value, tid: &[u8], from: SocketAddr) {
@@ -479,6 +481,25 @@ mod tests {
     fn node_round_trip() {
         let n = Node { id: [3; 20], addr: "10.1.2.3:4000".parse().unwrap(), seen: Instant::now(), fails: 0 };
         assert_eq!(parse_nodes(&compact_nodes(std::slice::from_ref(&n))), vec![(n.id, n.addr)]);
+    }
+
+    #[tokio::test]
+    async fn full_peer_list_keeps_the_newest_announcers() {
+        let d = Dht::start(0, None).await.unwrap();
+        let hash = [5u8; 20];
+        let peer = |i: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, (i >> 8) as u8, i as u8)), 6881);
+        for i in 0..100 {
+            d.remember(hash, peer(i));
+        }
+
+        d.remember(hash, peer(0));
+        d.remember(hash, peer(100));
+        let store = d.store.lock().unwrap();
+        let list: Vec<SocketAddr> = store[&hash].iter().map(|s| s.addr).collect();
+        assert_eq!(list.len(), 100);
+        assert!(list.contains(&peer(0)), "a peer that announced again was dropped");
+        assert!(list.contains(&peer(100)), "a new peer was dropped");
+        assert!(!list.contains(&peer(1)), "the oldest peer should make room");
     }
 
     #[tokio::test]

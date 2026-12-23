@@ -226,6 +226,11 @@ impl Metainfo {
             out.extend_from_slice(&tiers.encode());
         }
 
+        if !self.comment.is_empty() {
+            out.extend_from_slice(&bencode::text("comment").encode());
+            out.extend_from_slice(&bencode::text(&self.comment).encode());
+        }
+
         out.extend_from_slice(&bencode::text("info").encode());
         out.extend_from_slice(&self.info.raw);
         out.push(b'e');
@@ -342,6 +347,20 @@ mod tests {
         assert_eq!(again.info.files[1].offset, 70_000);
         assert_eq!(again.info.piece_size(2), 70_005 - 65_536);
         assert_eq!(again.trackers, vec!["http://t.example/announce".to_string()]);
+    }
+
+    #[test]
+    fn saved_copy_keeps_the_comment() {
+        let info = bencode::dict(vec![("length", Value::Int(5)), ("name", bencode::text("a.txt")), ("piece length", Value::Int(16384)), ("pieces", Value::Bytes(sha1(b"hello").to_vec()))]).encode();
+        let mut data = b"d8:announce19:http://t.example/an7:comment14:Ripped by Jane4:info".to_vec();
+        data.extend_from_slice(&info);
+        data.push(b'e');
+        let m = Metainfo::parse(&data).unwrap();
+        assert_eq!(m.comment, "Ripped by Jane");
+
+        let again = Metainfo::parse(&m.to_bytes()).unwrap();
+        assert_eq!(again.comment, "Ripped by Jane");
+        assert_eq!(again.info_hash, m.info_hash);
     }
 
     #[test]

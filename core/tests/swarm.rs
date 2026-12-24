@@ -237,6 +237,24 @@ async fn recheck_keeps_paused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn added_without_starting_stays_paused_after_restart() {
+    let root = scratch("add-paused");
+    let magnet = Magnet { info_hash: [7; 20], name: Some("later".into()), trackers: vec![], peers: vec![] };
+    let s = session(&root.join("s"), 0).await;
+    s.add(Source::Magnet(magnet.to_uri()), None, true).unwrap();
+    assert_eq!(s.views()[0].status, Status::Paused);
+    s.shutdown().await;
+    drop(s);
+
+    let again = session(&root.join("s"), 0).await;
+    let v = again.views()[0].clone();
+    assert_eq!(v.status, Status::Paused, "a torrent added without starting started by itself after a restart");
+    again.resume(v.id);
+    assert_eq!(again.views()[0].status, Status::Metadata);
+    again.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reselecting_a_file_after_done_reconnects() {
     let root = scratch("reselect");
     let src = root.join("seed/dl/pack");

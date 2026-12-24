@@ -286,7 +286,7 @@ impl Session {
             bail!("\u{201c}{}\u{201d} is already in your list", t.view().name);
         }
 
-        let t = self.insert(hash, r);
+        let t = self.insert(hash, Restore { paused, ..r });
         if !paused {
             t.start();
         }

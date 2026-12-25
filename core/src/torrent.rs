@@ -314,13 +314,16 @@ impl Torrent {
         let mut st = self.lock();
         st.picker = None;
         st.resume = None;
+        let has_meta = st.meta.is_some();
         drop(st);
         if was_running {
             self.start();
             return;
         }
 
-        self.prepare_paused();
+        if has_meta {
+            self.prepare_paused();
+        }
     }
 
     fn prepare_paused(self: &Arc<Self>) {

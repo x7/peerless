@@ -255,6 +255,19 @@ async fn added_without_starting_stays_paused_after_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recheck_of_a_paused_magnet_does_nothing() {
+    let root = scratch("recheck-magnet");
+    let magnet = Magnet { info_hash: [7; 20], name: Some("later".into()), trackers: vec![], peers: vec![] };
+    let s = session(&root.join("s"), 0).await;
+    let id = s.add(Source::Magnet(magnet.to_uri()), None, true).unwrap();
+    s.recheck(id);
+    assert_eq!(s.views()[0].status, Status::Paused);
+    s.resume(id);
+    assert_eq!(s.views()[0].status, Status::Metadata);
+    s.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reselecting_a_file_after_done_reconnects() {
     let root = scratch("reselect");
     let src = root.join("seed/dl/pack");

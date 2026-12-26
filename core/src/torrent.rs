@@ -821,6 +821,14 @@ impl Torrent {
             let _ = p.tx.send(Cmd::Send(Message::Have(index)));
         }
 
+        if !st.running {
+            if settle_status(&st) == Status::Seeding && st.completed.is_none() {
+                st.completed = Some(now_secs());
+            }
+
+            return;
+        }
+
         let was = st.status;
         st.status = settle_status(&st);
         if was == Status::Downloading && st.status == Status::Seeding {
@@ -914,5 +922,59 @@ pub fn settle_status(st: &State) -> Status {
         Some(true) => Status::Seeding,
         Some(false) => Status::Downloading,
         None => st.status,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn piece_checked_after_stopping_leaves_the_status_alone() {
+        let dir = std::env::temp_dir().join(format!("peerless-stopped-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.bin"), vec![7u8; 32 * 1024]).unwrap();
+        let meta = crate::metainfo::create(&dir.join("a.bin"), 16 * 1024, vec![]).unwrap();
+
+        let ctx = Arc::new(Ctx {
+            peer_id: wire::make_peer_id(),
+            port: 1,
+            dht: None,
+            http: reqwest::Client::new(),
+            down: Limiter::default(),
+            up: Limiter::default(),
+            max_peers: AtomicUsize::new(10),
+            data_dir: dir.clone(),
+            encryption: Mutex::new(Encryption::Off),
+        });
+        let r = Restore {
+            name: meta.info.name.clone(),
+            save: dir.join("dl"),
+            meta: Some(meta.clone()),
+            trackers: vec![],
+            peers: vec![],
+            resume: Some(Bitfield::new(2)),
+            wanted: vec![],
+            uploaded: 0,
+            downloaded: 0,
+            added: 0,
+            completed: None,
+            paused: false,
+        };
+        let t = Torrent::new(1, meta.info_hash, ctx, r);
+        t.start();
+        assert_eq!(t.view().status, Status::Downloading);
+
+        t.pause();
+        t.piece_done(0, true);
+        assert_eq!(t.view().status, Status::Paused, "a paused torrent went back to active");
+        assert_eq!(t.view().done, 16 * 1024);
+
+        t.fail("Disk full".into());
+        t.piece_done(1, true);
+        assert_eq!(t.view().status, Status::Error, "a disk error was hidden");
+        assert!(t.view().completed.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

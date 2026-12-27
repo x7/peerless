@@ -305,6 +305,7 @@ impl Conn {
         }
 
         if let Err(e) = storage.write(index, begin, &data) {
+            pk.lost(&b);
             drop(g);
             self.t.fail(format!("Could not write to disk: {e}"));
 

@@ -301,6 +301,13 @@ impl Picker {
         Received::Complete
     }
 
+    pub fn lost(&mut self, b: &Block) {
+        self.checking.remove(&b.index);
+        if let Some(s) = self.partial.get_mut(&b.index).and_then(|p| p.slots.get_mut((b.begin / BLOCK) as usize)) {
+            *s = Slot::Missing;
+        }
+    }
+
     pub fn verified(&mut self, index: u32, ok: bool) {
         self.checking.remove(&index);
         if ok {
@@ -385,6 +392,20 @@ mod tests {
         p.verified(0, true);
         assert!(p.finished());
         assert_eq!(p.left(), 0);
+    }
+
+    #[test]
+    fn blocks_that_were_not_saved_come_back() {
+        let mut p = picker(1);
+        let peer = Bitfield::full(1);
+        let blocks = p.pick(&peer, 10);
+        p.received(&blocks[0]);
+        assert_eq!(p.received(&blocks[1]), Received::Complete);
+        assert!(!p.needed(0));
+        p.lost(&blocks[1]);
+        assert!(p.needed(0));
+        assert_eq!(p.pick(&peer, 10), vec![blocks[1]]);
+        assert_eq!(p.received(&blocks[1]), Received::Complete);
     }
 
     #[test]

@@ -338,3 +338,34 @@ async fn complete_torrent_tells_tracker_nothing_is_left() {
     assert_eq!(first, ("started".to_string(), "0".to_string()), "first announce of a complete torrent");
     s.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn piece_is_fetched_again_after_a_disk_error() {
+    let root = scratch("disk-error");
+    let src = root.join("seed/dl/pack");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.bin"), noise(16 * 1024, 31)).unwrap();
+    std::fs::write(src.join("b.bin"), noise(16 * 1024, 32)).unwrap();
+    let bytes = metainfo::create(&src, 32 * 1024, vec![]).unwrap().to_bytes();
+
+    let seed = session(&root.join("seed"), 0).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let blocked = root.join("leech/dl/pack/b.bin");
+    std::fs::create_dir_all(&blocked).unwrap();
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes), None, false).unwrap();
+    leech.add_peer(lid, format!("127.0.0.1:{}", seed.port()).parse().unwrap());
+    wait_for(&leech, lid, "disk error", |v| v.status == Status::Error).await;
+
+    std::fs::remove_dir(&blocked).unwrap();
+    leech.resume(lid);
+    wait_for(&leech, lid, "resume", |v| v.status == Status::Downloading).await;
+    seed.add_peer(sid, format!("127.0.0.1:{}", leech.port()).parse().unwrap());
+    wait_for(&leech, lid, "the rest of the piece", |v| v.status == Status::Seeding).await;
+    same_tree(&src, &root.join("leech/dl/pack"));
+    for s in [&seed, &leech] {
+        s.shutdown().await;
+    }
+}

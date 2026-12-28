@@ -517,6 +517,7 @@ impl Torrent {
         self.lock().connecting.remove(&addr);
         let (link, hs) = match res {
             Ok(r) => r,
+            Err(_) if token.is_cancelled() => return,
             Err(_) => return self.forget(addr, false),
         };
         crate::peer::run(self, link, addr, hs, false, token).await;
@@ -621,7 +622,7 @@ impl Torrent {
         true
     }
 
-    pub fn unregister(&self, addr: SocketAddr) {
+    pub fn unregister(&self, addr: SocketAddr, stopped: bool) {
         let mut st = self.lock();
         let peer = match st.peers.remove(&addr) {
             Some(p) => p,
@@ -635,8 +636,12 @@ impl Torrent {
             }
         }
 
+        if let (true, Some(k)) = (useful, st.known.get_mut(&addr)) {
+            k.fails = 0;
+        }
+
         drop(st);
-        if !peer.incoming {
+        if !peer.incoming && !stopped {
             self.forget(addr, useful);
         }
     }

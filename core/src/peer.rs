@@ -32,8 +32,8 @@ pub async fn run(t: Arc<Torrent>, link: Link, addr: SocketAddr, hs: Handshake, i
     }
 
     let conn = Conn { t: t.clone(), addr, out: Vec::new(), uploads: VecDeque::new(), verify: Vec::new(), interest: true };
-    let _ = conn.drive(link, hs, rx, token).await;
-    t.unregister(addr);
+    let _ = conn.drive(link, hs, rx, token.clone()).await;
+    t.unregister(addr, token.is_cancelled());
 }
 
 async fn read_loop(rd: Reader, tx: mpsc::Sender<Message>, ctx: Arc<Ctx>) {

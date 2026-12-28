@@ -369,3 +369,35 @@ async fn piece_is_fetched_again_after_a_disk_error() {
         s.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resuming_reconnects_right_away() {
+    let root = scratch("reconnect");
+    let src = root.join("seed/dl/data.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(8_000_000, 41)).unwrap();
+    let bytes = metainfo::create(&src, 64 * 1024, vec![]).unwrap().to_bytes();
+
+    let seed = session(&root.join("seed"), 100).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes), None, false).unwrap();
+    leech.add_peer(lid, format!("127.0.0.1:{}", seed.port()).parse().unwrap());
+    wait_for(&leech, lid, "first connection", |v| v.peers == 1).await;
+
+    for gap in [Duration::from_secs(2), Duration::ZERO] {
+        leech.pause(lid);
+        tokio::time::sleep(gap).await;
+        leech.resume(lid);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let start = Instant::now();
+        wait_for(&leech, lid, "the seeder after resuming", |v| v.peers == 1).await;
+        assert!(start.elapsed() < Duration::from_secs(15), "took {:?} to get the seeder back after a {gap:?} pause", start.elapsed());
+    }
+
+    for s in [&seed, &leech] {
+        s.shutdown().await;
+    }
+}

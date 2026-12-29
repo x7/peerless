@@ -103,6 +103,13 @@ impl PeerState {
 struct Known {
     fails: u32,
     next: Instant,
+    id: Option<[u8; 20]>,
+}
+
+impl Known {
+    fn new() -> Known {
+        Known { fails: 0, next: Instant::now(), id: None }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -198,7 +205,7 @@ impl Torrent {
             false => vec![true; files],
         };
         let storage = r.meta.as_ref().map(|m| Arc::new(Storage::new(&r.save, m.info.clone())));
-        let known = r.peers.into_iter().map(|a| (a, Known { fails: 0, next: Instant::now() })).collect();
+        let known = r.peers.into_iter().map(|a| (a, Known::new())).collect();
         let st = State {
             name: r.name,
             save: r.save,
@@ -440,7 +447,7 @@ impl Torrent {
                 continue;
             }
 
-            st.known.entry(*a).or_insert(Known { fails: 0, next: Instant::now() });
+            st.known.entry(*a).or_insert_with(Known::new);
         }
     }
 
@@ -499,8 +506,10 @@ impl Torrent {
         let max = self.ctx.max_peers.load(Ordering::Relaxed);
         let room = max.saturating_sub(st.peers.len() + st.connecting.len()).min(30usize.saturating_sub(st.connecting.len()));
         let now = Instant::now();
+        let linked: HashSet<[u8; 20]> = st.peers.values().map(|p| p.id).chain([self.ctx.peer_id]).collect();
         let busy = |a: &SocketAddr| st.peers.contains_key(a) || st.connecting.contains(a);
-        let mut ready: Vec<(u32, SocketAddr)> = st.known.iter().filter(|(a, k)| k.next <= now && !busy(a)).map(|(a, k)| (k.fails, *a)).collect();
+        let reached = |k: &Known| k.id.is_some_and(|id| linked.contains(&id));
+        let mut ready: Vec<(u32, SocketAddr)> = st.known.iter().filter(|(a, k)| k.next <= now && !busy(a) && !reached(k)).map(|(a, k)| (k.fails, *a)).collect();
         ready.sort_unstable();
         for (_, addr) in ready.into_iter().take(room) {
             st.connecting.insert(addr);
@@ -575,7 +584,7 @@ impl Torrent {
     pub fn forget(&self, addr: SocketAddr, was_good: bool) {
         let mut st = self.lock();
         let seeding = st.status == Status::Seeding;
-        let k = st.known.entry(addr).or_insert(Known { fails: 0, next: Instant::now() });
+        let k = st.known.entry(addr).or_insert_with(Known::new);
         k.fails = match was_good {
             true => 0,
             false => k.fails + 1,
@@ -590,6 +599,10 @@ impl Torrent {
 
     pub fn register(&self, addr: SocketAddr, hs: &Handshake, link: &Link, incoming: bool, tx: mpsc::UnboundedSender<Cmd>) -> bool {
         let mut st = self.lock();
+        if let (false, Some(k)) = (incoming, st.known.get_mut(&addr)) {
+            k.id = Some(hs.peer_id);
+        }
+
         let dup = st.peers.contains_key(&addr) || st.peers.values().any(|p| p.id == hs.peer_id);
         if dup || hs.peer_id == self.ctx.peer_id || !st.running {
             return false;

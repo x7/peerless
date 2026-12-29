@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,8 @@ use peerless_core::session::{Session, Settings, Source};
 use peerless_core::torrent::Status;
 use peerless_core::tracker::to_compact;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::{JoinHandle, JoinSet};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("peerless-it-{name}-{}", std::process::id()));
@@ -83,6 +85,26 @@ async fn tracker() -> (String, Arc<Mutex<Vec<SocketAddr>>>) {
     });
 
     (url, peers)
+}
+
+async fn counted_proxy(port: u16) -> (SocketAddr, Arc<AtomicUsize>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let dials: Arc<AtomicUsize> = Arc::default();
+    let count = dials.clone();
+    let task = tokio::spawn(async move {
+        let mut links = JoinSet::new();
+        loop {
+            let (mut near, _) = listener.accept().await.unwrap();
+            count.fetch_add(1, Ordering::Relaxed);
+            links.spawn(async move {
+                let mut far = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+            });
+        }
+    });
+
+    (addr, dials, task)
 }
 
 async fn wait_for(s: &Session, id: u64, what: &str, done: impl Fn(&peerless_core::view::View) -> bool) {
@@ -397,6 +419,46 @@ async fn resuming_reconnects_right_away() {
         assert!(start.elapsed() < Duration::from_secs(15), "took {:?} to get the seeder back after a {gap:?} pause", start.elapsed());
     }
 
+    for s in [&seed, &leech] {
+        s.shutdown().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connected_peers_and_ourselves_are_not_dialed_again() {
+    let root = scratch("redial");
+    let src = root.join("seed/dl/data.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(8_000_000, 51)).unwrap();
+    let bytes = metainfo::create(&src, 64 * 1024, vec![]).unwrap().to_bytes();
+
+    let seed = session(&root.join("seed"), 100).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+    let leech = session(&root.join("leech"), 0).await;
+    let lid = leech.add(Source::File(bytes), None, false).unwrap();
+
+    let (inbound, _, inbound_task) = counted_proxy(leech.port()).await;
+    seed.add_peer(sid, inbound);
+    wait_for(&leech, lid, "the seeder to connect", |v| v.peers == 1).await;
+
+    let (to_seed, seed_dials, _) = counted_proxy(seed.port()).await;
+    let (to_self, self_dials, _) = counted_proxy(leech.port()).await;
+    leech.add_peer(lid, to_seed);
+    leech.add_peer(lid, to_self);
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let dials = (seed_dials.load(Ordering::Relaxed), self_dials.load(Ordering::Relaxed));
+    assert_eq!(dials, (1, 1), "dials to a connected peer and to ourselves in 6 seconds");
+
+    inbound_task.abort();
+    let start = Instant::now();
+    while seed_dials.load(Ordering::Relaxed) < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "the seeder was not dialed after its own connection dropped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    wait_for(&leech, lid, "the seeder to come back", |v| v.peers == 1).await;
+    assert_eq!(self_dials.load(Ordering::Relaxed), 1);
     for s in [&seed, &leech] {
         s.shutdown().await;
     }

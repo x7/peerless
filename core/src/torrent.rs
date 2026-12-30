@@ -279,7 +279,7 @@ impl Torrent {
             tasks.push(tokio::spawn(self.clone().dht_loop(token)));
         }
 
-        self.lock().tasks = tasks;
+        self.lock().tasks.extend(tasks);
     }
 
     pub fn stop(&self, status: Status) -> Vec<JoinHandle<()>> {
@@ -434,10 +434,23 @@ impl Torrent {
         }
     }
 
-    pub fn add_trackers(&self, urls: &[String]) {
+    pub fn add_trackers(self: &Arc<Self>, urls: &[String]) {
         let mut st = self.lock();
-        let fresh: Vec<String> = urls.iter().filter(|u| !st.trackers.iter().any(|t| &t.url == *u)).cloned().collect();
-        st.trackers.extend(tracker_list(&fresh));
+        let first = st.trackers.len();
+        for t in tracker_list(urls) {
+            if !st.trackers.iter().any(|have| have.url == t.url) {
+                st.trackers.push(t);
+            }
+        }
+
+        if !st.running {
+            return;
+        }
+
+        for idx in first..st.trackers.len() {
+            let task = tokio::spawn(self.clone().tracker_loop(idx, st.token.clone()));
+            st.tasks.push(task);
+        }
     }
 
     pub fn add_peers(&self, list: &[SocketAddr]) {

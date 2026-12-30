@@ -463,3 +463,50 @@ async fn connected_peers_and_ourselves_are_not_dialed_again() {
         s.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn trackers_from_a_second_add_are_used_right_away() {
+    let root = scratch("more-trackers");
+    let src = root.join("seed/dl/data.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(500_000, 61)).unwrap();
+    let ((from_file, file_seen), (from_magnet, magnet_seen), (while_paused, paused_seen)) = (tracker().await, tracker().await, tracker().await);
+    let file = |urls: Vec<String>| Source::File(metainfo::create(&src, 64 * 1024, urls).unwrap().to_bytes());
+    let magnet = |url: &String| {
+        let info_hash = metainfo::create(&src, 64 * 1024, vec![]).unwrap().info_hash;
+        Source::Magnet(Magnet { info_hash, name: None, trackers: vec![url.clone(), url.clone()], peers: vec![] }.to_uri())
+    };
+    let contacted = async |seen: &Mutex<Vec<SocketAddr>>, port: u16, what: &str| {
+        let start = Instant::now();
+        while !seen.lock().unwrap().iter().any(|a| a.port() == port) {
+            assert!(start.elapsed() < Duration::from_secs(10), "the tracker added {what} was never contacted");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+
+    let seed = session(&root.join("seed"), 0).await;
+    seed.add(file(vec![from_file.clone()]), None, false).unwrap();
+    contacted(&file_seen, seed.port(), "with the torrent").await;
+
+    let leech = session(&root.join("leech"), 0).await;
+    let id = leech.add(file(vec![]), None, false).unwrap();
+    wait_for(&leech, id, "leecher check", |v| v.status == Status::Downloading).await;
+    assert!(leech.add(file(vec![from_file]), None, false).is_err());
+    contacted(&file_seen, leech.port(), "from a file").await;
+    wait_for(&leech, id, "the download", |v| v.status == Status::Seeding).await;
+
+    assert!(leech.add(magnet(&from_magnet), None, false).is_err());
+    contacted(&magnet_seen, leech.port(), "from a magnet").await;
+    assert_eq!(leech.detail(id).unwrap().trackers.len(), 2);
+
+    leech.pause(id);
+    assert!(leech.add(magnet(&while_paused), None, false).is_err());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(paused_seen.lock().unwrap().is_empty(), "a paused torrent contacted a tracker");
+    leech.resume(id);
+    contacted(&paused_seen, leech.port(), "while paused").await;
+
+    for s in [&seed, &leech] {
+        s.shutdown().await;
+    }
+}

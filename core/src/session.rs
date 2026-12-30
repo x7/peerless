@@ -301,7 +301,9 @@ impl Session {
         let hash = meta.info_hash;
         std::fs::write(torrent_path(&self.dir, &hash), meta.to_bytes())?;
 
-        Ok((hash, restore_new(meta.info.name.clone(), save, Some(meta), Vec::new(), Vec::new())))
+        let trackers = meta.trackers.clone();
+
+        Ok((hash, restore_new(meta.info.name.clone(), save, Some(meta), trackers, Vec::new())))
     }
 
     fn with<R>(&self, id: Id, f: impl FnOnce(&Arc<Torrent>) -> R) {

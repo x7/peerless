@@ -510,3 +510,49 @@ async fn trackers_from_a_second_add_are_used_right_away() {
         s.shutdown().await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrent_file_fills_in_a_waiting_magnet() {
+    let root = scratch("magnet-file");
+    let src = root.join("seed/dl/data.bin");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, noise(1_000_000, 11)).unwrap();
+    let (url, _) = tracker().await;
+    let meta = metainfo::create(&src, 64 * 1024, vec![url]).unwrap();
+    let bytes = meta.to_bytes();
+    let magnet = Magnet { info_hash: meta.info_hash, name: Some("link".into()), trackers: vec![], peers: vec![] }.to_uri();
+
+    let seed = session(&root.join("seed"), 0).await;
+    let sid = seed.add(Source::File(bytes.clone()), None, false).unwrap();
+    wait_for(&seed, sid, "seeder check", |v| v.status == Status::Seeding).await;
+
+    let mut runs = JoinSet::new();
+    for (dir, magnet_paused, file_paused) in [("on-on", false, false), ("off-on", true, false), ("on-off", false, true), ("off-off", true, true)] {
+        let (root, src, bytes, magnet) = (root.join(dir), src.clone(), bytes.clone(), magnet.clone());
+        runs.spawn(async move {
+            let s = session(&root, 0).await;
+            let id = s.add(Source::Magnet(magnet), None, magnet_paused).unwrap();
+            let picked = root.join("picked");
+            let same = s.add(Source::File(bytes.clone()), Some(picked.clone()), file_paused).unwrap();
+            assert_eq!((same, s.views().len()), (id, 1), "{dir}");
+            assert_eq!(s.views()[0].name, "data.bin", "{dir}");
+            assert_eq!(s.detail(id).unwrap().files.len(), 1, "{dir}");
+            if file_paused {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(s.views()[0].status, Status::Paused, "{dir}");
+                s.resume(id);
+            }
+
+            wait_for(&s, id, "download with the file", |v| v.status == Status::Seeding).await;
+            assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(picked.join("data.bin")).unwrap(), "{dir}");
+            assert!(s.add(Source::File(bytes), None, false).is_err(), "{dir}");
+            s.shutdown().await;
+        });
+    }
+
+    while let Some(r) = runs.join_next().await {
+        r.unwrap();
+    }
+
+    seed.shutdown().await;
+}

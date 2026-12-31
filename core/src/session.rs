@@ -282,6 +282,11 @@ impl Session {
             Source::Magnet(uri) => from_magnet(&uri, save)?,
         };
         if let Some(t) = self.find_hash(&hash) {
+            if t.fill_in(&r, paused) {
+                let _ = self.save();
+                return Ok(t.id);
+            }
+
             t.add_trackers(&r.trackers);
             bail!("\u{201c}{}\u{201d} is already in your list", t.view().name);
         }

@@ -157,6 +157,19 @@ impl State {
     pub fn known_count(&self) -> usize {
         self.known.len()
     }
+
+    fn set_meta(&mut self, meta: Metainfo) {
+        let n = meta.info.piece_count();
+        self.name = meta.info.name.clone();
+        self.wanted = vec![true; meta.info.files.len()];
+        self.storage = Some(Arc::new(Storage::new(&self.save, meta.info.clone())));
+        self.fetch = None;
+        for p in self.peers.values_mut() {
+            convert_bits(p, n);
+        }
+
+        self.meta = Some(Arc::new(meta));
+    }
 }
 
 pub struct Torrent {
@@ -895,20 +908,29 @@ impl Torrent {
                 return;
             }
         };
-        let n = meta.info.piece_count();
-        st.name = meta.info.name.clone();
-        st.wanted = vec![true; meta.info.files.len()];
-        st.storage = Some(Arc::new(Storage::new(&st.save, meta.info.clone())));
-        st.fetch = None;
-        for p in st.peers.values_mut() {
-            convert_bits(p, n);
-        }
-
         let _ = std::fs::write(torrent_path(&self.ctx.data_dir, &self.info_hash), meta.to_bytes());
-        st.meta = Some(Arc::new(meta));
+        st.set_meta(meta);
         st.status = Status::Checking;
         drop(st);
         self.prepare();
+    }
+
+    pub fn fill_in(self: &Arc<Self>, r: &Restore, paused: bool) -> bool {
+        let mut st = self.lock();
+        let meta = match (&st.meta, &r.meta) {
+            (None, Some(m)) => m.clone(),
+            _ => return false,
+        };
+        st.save = r.save.clone();
+        st.set_meta(meta);
+        drop(st);
+        self.stop(Status::Paused);
+        self.add_trackers(&r.trackers);
+        if !paused {
+            self.start();
+        }
+
+        true
     }
 }
 

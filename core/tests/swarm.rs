@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use peerless_core::bencode::{self, Value};
+use peerless_core::ext::{self, ExtHandshake, MetaMsg};
 use peerless_core::magnet::Magnet;
 use peerless_core::metainfo::{self, Metainfo};
 use peerless_core::mse::Encryption;
@@ -555,4 +556,77 @@ async fn torrent_file_fills_in_a_waiting_magnet() {
     }
 
     seed.shutdown().await;
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Info,
+    Junk,
+    Refusal,
+}
+
+async fn info_peer(port: u16, meta: Metainfo, size: Option<usize>, answer: Answer) {
+    let framed = |id: u8, body: Vec<u8>| [&(body.len() as u32 + 2).to_be_bytes()[..], &[20, id], &body].concat();
+    let junk = vec![7u8; size.unwrap_or(0)];
+    let mut sock = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let id = format!("-XX0001-{:012}", sock.local_addr().unwrap().port());
+    let hello = [&b"\x13BitTorrent protocol\0\0\0\0\0\x10\0\0"[..], &meta.info_hash, id.as_bytes()].concat();
+    sock.write_all(&hello).await.unwrap();
+    sock.write_all(&framed(ext::HANDSHAKE, ExtHandshake::ours(size, 1))).await.unwrap();
+    sock.read_exact(&mut [0u8; 68]).await.unwrap();
+    while let Ok(len) = sock.read_u32().await {
+        let mut msg = vec![0u8; len as usize];
+        if sock.read_exact(&mut msg).await.is_err() {
+            return;
+        }
+
+        let piece = match msg.strip_prefix(&[20, ext::UT_METADATA]).map(ext::parse_metadata) {
+            Some(Ok(MetaMsg::Request(piece))) => piece,
+            _ => continue,
+        };
+        let body = match answer {
+            Answer::Info => ext::metadata_data(&meta.info.raw, piece),
+            Answer::Junk => ext::metadata_data(&junk, piece),
+            Answer::Refusal => None,
+        };
+        let _ = sock.write_all(&framed(ext::UT_METADATA, body.unwrap_or_else(|| ext::metadata_reject(piece)))).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_bad_peer_does_not_hold_up_a_magnet() {
+    let root = scratch("magnet-bad-peer");
+    let src = root.join("data.bin");
+    std::fs::write(&src, noise(2_500_000, 12)).unwrap();
+    let meta = metainfo::create(&src, 1024, vec![]).unwrap();
+    let real = meta.info.raw.len();
+    assert!(real > 2 * ext::METADATA_PIECE);
+    let magnet = Magnet { info_hash: meta.info_hash, name: None, trackers: vec![], peers: vec![] }.to_uri();
+
+    let mut runs = JoinSet::new();
+    let cases = [
+        ("wrong-size", Some(real + 20_000), Answer::Junk, Some(real)),
+        ("tiny-size", Some(10), Answer::Refusal, Some(real)),
+        ("refuses", Some(real), Answer::Refusal, Some(real)),
+        ("junk", Some(real), Answer::Junk, Some(real)),
+        ("good-one-gave-no-size", Some(real), Answer::Refusal, None),
+    ];
+    for (dir, bad_size, bad, good_size) in cases {
+        let (root, meta, magnet) = (root.join(dir), meta.clone(), magnet.clone());
+        runs.spawn(async move {
+            let s = session(&root, 0).await;
+            let id = s.add(Source::Magnet(magnet), None, false).unwrap();
+            let bad = tokio::spawn(info_peer(s.port(), meta.clone(), bad_size, bad));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let good = tokio::spawn(info_peer(s.port(), meta, good_size, Answer::Info));
+            wait_for(&s, id, dir, |v| v.name == "data.bin").await;
+            bad.abort();
+            good.abort();
+            s.shutdown().await;
+        });
+    }
+
+    while let Some(r) = runs.join_next().await {
+        r.unwrap();
+    }
 }

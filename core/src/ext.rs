@@ -166,6 +166,10 @@ impl MetaFetch {
         }
     }
 
+    pub fn has(&self, piece: u32) -> bool {
+        self.parts.get(piece as usize).is_some_and(|p| p.is_some())
+    }
+
     pub fn done(&self) -> usize {
         self.parts.iter().filter(|p| p.is_some()).count()
     }

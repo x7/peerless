@@ -82,7 +82,7 @@ pub struct PeerState {
     pub peer_interested: bool,
     pub ext: ExtHandshake,
     pub requests: HashMap<Block, Instant>,
-    pub meta_wait: Option<Instant>,
+    pub meta_wait: Option<(Instant, usize)>,
     pub down: Rate,
     pub up: Rate,
     pub since: Instant,
@@ -135,7 +135,7 @@ pub struct State {
     connecting: HashSet<SocketAddr>,
     known: HashMap<SocketAddr, Known>,
     pub trackers: Vec<TrackerState>,
-    pub fetch: Option<MetaFetch>,
+    pub fetch: HashMap<usize, MetaFetch>,
     pub wanted: Vec<bool>,
     pub down: Rate,
     pub up: Rate,
@@ -163,7 +163,7 @@ impl State {
         self.name = meta.info.name.clone();
         self.wanted = vec![true; meta.info.files.len()];
         self.storage = Some(Arc::new(Storage::new(&self.save, meta.info.clone())));
-        self.fetch = None;
+        self.fetch.clear();
         for p in self.peers.values_mut() {
             convert_bits(p, n);
         }
@@ -231,7 +231,7 @@ impl Torrent {
             connecting: HashSet::new(),
             known,
             trackers: tracker_list(&trackers),
-            fetch: None,
+            fetch: HashMap::new(),
             wanted,
             down: Rate::default(),
             up: Rate::default(),
@@ -902,7 +902,7 @@ impl Torrent {
         let meta = match Metainfo::from_info(&raw, urls) {
             Ok(m) => m,
             Err(e) => {
-                st.fetch = None;
+                st.fetch.clear();
                 st.error = Some(format!("Bad metadata: {e}"));
 
                 return;

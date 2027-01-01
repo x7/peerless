@@ -162,7 +162,7 @@ impl Torrent {
             added: st.added,
             completed: st.completed,
             checking: st.checked as f32 / pieces.max(1) as f32,
-            meta_parts: st.fetch.as_ref().map(|f| (f.done(), f.total())).unwrap_or((0, 0)),
+            meta_parts: st.fetch.values().map(|f| (f.done(), f.total())).max().unwrap_or((0, 0)),
             private: meta.is_some_and(|m| m.info.private),
             pieces,
             piece_length: meta.map(|m| m.info.piece_length).unwrap_or(0),

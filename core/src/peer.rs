@@ -358,23 +358,29 @@ impl Conn {
         let mut g = t.lock();
         let st = &mut *g;
         let raw = st.meta.as_ref().map(|m| m.info.raw.clone());
-        let p = peer(st, &self.addr)?;
-        p.meta_wait = None;
+        let p = st.peers.get_mut(&self.addr).ok_or_else(|| anyhow!("peer is gone"))?;
         self.interest = true;
         let reply_id = p.ext.metadata;
         let hash = self.t.info_hash;
+        let fetches = &mut st.fetch;
+        let mut fetch = p.meta_wait.and_then(|(_, size)| fetches.get_mut(&size));
         let done = match msg {
             MetaMsg::Request(piece) => {
                 self.meta_reply(raw.as_deref(), reply_id, piece);
                 None
             }
             MetaMsg::Reject(piece) => {
-                st.fetch.iter_mut().for_each(|f| f.rejected(piece));
+                fetch.iter_mut().for_each(|f| f.rejected(piece));
                 None
             }
-            MetaMsg::Data { piece, data } => st.fetch.as_mut().and_then(|f| {
+            MetaMsg::Data { piece, data } => fetch.and_then(|f| {
                 f.got(piece, data);
-                f.finish(&hash)
+                let raw = f.finish(&hash);
+                if f.has(piece) {
+                    p.meta_wait = None;
+                }
+
+                raw
             }),
         };
         drop(g);
@@ -398,19 +404,25 @@ impl Conn {
             Some(id) => id,
             None => return Ok(()),
         };
-        let waiting = p.meta_wait.is_some_and(|t| t.elapsed() < Duration::from_secs(8));
-        let size = p.ext.metadata_size;
-        if st.fetch.is_none() {
-            st.fetch = size.map(ext::MetaFetch::new);
+        if p.meta_wait.is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(8)) {
+            return Ok(());
         }
 
-        let next = match (waiting, st.fetch.as_mut()) {
-            (false, Some(f)) => f.next_piece(),
-            _ => None,
+        let told = p.ext.metadata_size;
+        let peers = &st.peers;
+        let votes = |size: usize| peers.values().filter(|p| p.ext.metadata_size == Some(size)).count();
+        let size = match told.or_else(|| st.fetch.keys().copied().max_by_key(|&s| votes(s))) {
+            Some(size) => size,
+            None => return Ok(()),
         };
+        if !st.fetch.contains_key(&size) {
+            st.fetch.retain(|&s, _| votes(s) > 0);
+        }
+
+        let next = st.fetch.entry(size).or_insert_with(|| ext::MetaFetch::new(size)).next_piece();
         if let Some(piece) = next {
             self.out.push(Message::Extended { id, payload: ext::metadata_request(piece) });
-            peer(st, &self.addr)?.meta_wait = Some(Instant::now());
+            peer(st, &self.addr)?.meta_wait = Some((Instant::now(), size));
         }
 
         Ok(())
